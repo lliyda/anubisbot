@@ -5,7 +5,9 @@
   "activeRpcIds": [
     "official",
     "rpc1",
-    "rpc2"
+    "rpc2",
+    "rpc3",
+    "rpc4"
   ],
   "rpcs": [
     {
@@ -24,6 +26,18 @@
       "id": "rpc2",
       "name": "rpc2",
       "url": "https://rpc2.anubispace.org",
+      "builtin": true
+    },
+    {
+      "id": "rpc3",
+      "name": "rpc3",
+      "url": "https://rpc3.anubispace.org",
+      "builtin": true
+    },
+    {
+      "id": "rpc4",
+      "name": "rpc4",
+      "url": "https://rpc4.anubispace.org",
       "builtin": true
     }
   ],
