@@ -24,7 +24,9 @@ dist/
 .idea/
 .vscode/
 vendor/
+# Keep cmd/anubisbot-panel/rsrc.syso (exe icon + manifest) tracked.
 *.syso
+!cmd/anubisbot-panel/rsrc.syso
 anubisbot-panel.exe~
 anubisbot.exe~
 panel-update.ps1

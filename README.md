@@ -27,6 +27,9 @@ go build -o anubisbot-panel.exe ./cmd/anubisbot-panel
 ## 版本与发布
 
 ```bash
+# 首次或更新图标后：把 icon.ico + manifest 打进 panel 的 PE 资源（需 go install github.com/akavel/rsrc@latest）
+rsrc -arch amd64 -manifest cmd/anubisbot-panel/anubisbot-panel.manifest -ico internal/panel/assets/icon.ico -o cmd/anubisbot-panel/rsrc.syso
+
 go build -ldflags "-X anubisbot/internal/version.Version=1.0.27" -o anubisbot.exe ./cmd/anubisbot
 go build -ldflags "-H windowsgui -X anubisbot/internal/version.Version=1.0.27" -o bin/anubisbot-panel.exe ./cmd/anubisbot-panel
 ```
