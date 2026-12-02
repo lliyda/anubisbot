@@ -154,6 +154,7 @@ func (s *Server) Router() http.Handler {
 		r.Put("/rpc", s.handleReplaceRPC)
 		r.Put("/rpc/active", s.handleSetRPC)
 		r.Post("/rpc/probe", s.handleProbeRPC)
+		r.Post("/ntp/probe", s.handleProbeNTP)
 		r.Post("/rpc", s.handleAddRPC)
 		r.Put("/rpc/{id}", s.handleUpdateRPC)
 		r.Delete("/rpc/{id}", s.handleDelRPC)
@@ -289,6 +290,7 @@ func (s *Server) applySettings(st settings.Settings) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	now := s.Syncer.NowChain()
 	off, rtt, _ := s.Syncer.Snapshot()
+	ntpOk, ntpUpdated, ntpErr, ntpHost, _ := s.Syncer.NTPStatus()
 	st := s.Settings.Get()
 	sendLead := int64(0)
 	leads := map[string]int64{}
@@ -296,7 +298,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		sendLead = s.Sched.CurrentLeadMs()
 		leads = s.Sched.CurrentLeads()
 	}
-	writeJSON(w, 200, map[string]any{
+	payload := map[string]any{
 		"version":     version.String(),
 		"mode":        s.mode(),
 		"chainId":     s.Chain.ChainID,
@@ -305,6 +307,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"activeIds":   s.RPC.ActiveIDs(),
 		"rttMs":       rtt,
 		"offsetMs":    off,
+		"ntpOk":       ntpOk,
+		"ntpError":    ntpErr,
+		"ntpHost":     ntpHost,
 		"rttGreen":    s.Chain.RTTGreenMs,
 		"rttYellow":   s.Chain.RTTYellowMs,
 		"nextHour":    timesync.NextHourCST(now),
@@ -315,7 +320,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"sendLeadMs":  sendLead,
 		"sendSlackMs": st.SendSlackMs,
 		"signLeadMs":  st.SignLeadMs,
-	})
+	}
+	if !ntpUpdated.IsZero() {
+		payload["ntpUpdatedAt"] = ntpUpdated.UTC()
+	}
+	writeJSON(w, 200, payload)
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -455,15 +464,48 @@ func (s *Server) handleProbeRPC(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	offsetMs := int64(0)
+	ntpOk := false
 	if s.Syncer != nil {
 		s.Syncer.SetRTT(rttMs)
-		_ = s.Syncer.SyncNTP() // 手动测延迟时顺带刷新毫秒级 offset
+		_ = s.Syncer.SyncNTP() // 手动测延迟时顺带刷新毫秒级 offset（含回退）
+		ntpOk, _, _, _, offsetMs = s.Syncer.NTPStatus()
 	}
 	writeJSON(w, 200, map[string]any{
 		"ok":       true,
 		"url":      normalized,
 		"rttMs":    rttMs,
-		"offsetMs": s.Syncer.OffsetMs(),
+		"offsetMs": offsetMs,
+		"ntpOk":    ntpOk,
+	})
+}
+
+func (s *Server) handleProbeNTP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Host string `json:"host"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, "bad json")
+		return
+	}
+	if s.Syncer == nil {
+		writeErr(w, 500, "ntp syncer unavailable")
+		return
+	}
+	offsetMs, rttMs, usedHost, err := s.Syncer.ProbeNTP(body.Host)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{
+			"ok":    false,
+			"host":  usedHost,
+			"error": err.Error(),
+		})
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok":       true,
+		"host":     usedHost,
+		"offsetMs": offsetMs,
+		"rttMs":    rttMs,
 	})
 }
 

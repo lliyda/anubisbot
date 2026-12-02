@@ -50,7 +50,8 @@ async function refreshStatus() {
     $("#statusText").textContent = ok ? "运行中" : "未运行 / 不可达";
     const bits = [];
     if (h.mode) bits.push("mode=" + h.mode);
-    if (h.offsetMs != null) bits.push("offset=" + h.offsetMs + "ms");
+    if (h.ntpOk === false) bits.push("offset=未同步");
+    else if (h.offsetMs != null) bits.push("offset=" + h.offsetMs + "ms");
     if (h.rttMs != null) bits.push("rtt=" + h.rttMs + "ms");
     $("#statusMeta").textContent = bits.join(" · ") || (st.botHTTP || "");
     if (st.config) fillConfig(st.config);

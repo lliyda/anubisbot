@@ -667,8 +667,15 @@ function renderHealthChips() {
   const rtts = h.rpcsRtt || state.rtts || {};
   const parts = ids.map((id) => rtts[id] || 0).filter((n) => n > 0);
   setTextQuiet($("#leadText"), parts.length ? `${parts.join("/")} ms` : "— ms");
-  const off = h.offsetMs ?? 0;
-  $("#offsetText").textContent = `offset ${off >= 0 ? "+" : ""}${off}ms`;
+  const el = $("#offsetText");
+  if (h.ntpOk === false) {
+    el.textContent = "offset 未同步";
+    el.title = h.ntpError || "NTP 尚未成功同步";
+  } else {
+    const off = h.offsetMs ?? 0;
+    el.textContent = `offset ${off >= 0 ? "+" : ""}${off}ms`;
+    el.title = h.ntpHost ? `NTP ${h.ntpHost}` : (h.ntpError || "");
+  }
   renderRpcMulti(false);
 }
 
@@ -1678,6 +1685,12 @@ function openSettings(tab = "general") {
   $$("#settingsTabs .tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
   $("#settingsModeHint").textContent = (state.health?.mode || "sim").toUpperCase();
+  const ntpHint = $("#ntpProbeHint");
+  if (ntpHint) {
+    ntpHint.hidden = true;
+    ntpHint.textContent = "";
+    ntpHint.classList.remove("err");
+  }
   api("/settings").then((st) => {
     const f = $("#settingsForm");
     f.signLeadMs.value = st.signLeadMs;
@@ -1951,13 +1964,76 @@ function bind() {
     rpcEditDlg.close();
   }
 
-  function applyOffsetMs(off) {
+  function applyOffsetMs(off, meta = {}) {
     if (off == null || Number.isNaN(Number(off))) return;
     const n = Number(off);
     if (!state.health) state.health = {};
     state.health.offsetMs = n;
+    state.health.ntpOk = true;
+    if (meta.host) state.health.ntpHost = meta.host;
+    state.health.ntpError = "";
+    state.health.ntpUpdatedAt = new Date().toISOString();
     const el = $("#offsetText");
-    if (el) el.textContent = `offset ${n >= 0 ? "+" : ""}${n}ms`;
+    if (el) {
+      el.textContent = `offset ${n >= 0 ? "+" : ""}${n}ms`;
+      el.title = meta.host ? `NTP ${meta.host}` : el.title || "";
+    }
+  }
+
+  function setNtpProbeHint(text, isErr) {
+    const hint = $("#ntpProbeHint");
+    if (!hint) return;
+    if (!text) {
+      hint.hidden = true;
+      hint.textContent = "";
+      hint.classList.remove("err");
+      return;
+    }
+    hint.hidden = false;
+    hint.textContent = text;
+    hint.classList.toggle("err", !!isErr);
+  }
+
+  async function probeNtpHost(btn) {
+    const input = document.querySelector('#settingsForm input[name="ntpHost"]');
+    const host = String(input?.value || "").trim() || "pool.ntp.org";
+    const prev = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "测试中…";
+    }
+    setNtpProbeHint("测试中…", false);
+    try {
+      const res = await api("/ntp/probe", {
+        method: "POST",
+        body: JSON.stringify({ host }),
+      });
+      if (!res.ok) {
+        const msg = res.error || "NTP 不通";
+        setNtpProbeHint(msg, true);
+        if (!state.health) state.health = {};
+        state.health.ntpError = msg;
+        if (!state.health.ntpOk) renderHealthChips();
+        toast(msg, true);
+        return res;
+      }
+      const off = Number(res.offsetMs) || 0;
+      const rtt = Number(res.rttMs) || 0;
+      const sign = off >= 0 ? "+" : "";
+      setNtpProbeHint(`连通 · offset ${sign}${off}ms · RTT ${rtt}ms`, false);
+      applyOffsetMs(off, { host: res.host || host });
+      toast(`NTP 连通 · offset ${sign}${off}ms`);
+      return res;
+    } catch (err) {
+      setNtpProbeHint(err.message, true);
+      toast(err.message, true);
+      return null;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prev || "测试";
+      }
+    }
   }
 
   async function probeRpcUrl(url, btn) {
@@ -1980,8 +2056,9 @@ function bind() {
         toast(res.error || "连通失败", true);
         return res;
       }
-      applyOffsetMs(res.offsetMs);
+      if (res.ntpOk) applyOffsetMs(res.offsetMs);
       toast(`连通 · ${res.rttMs} ms`);
+      renderHealthChips();
       return res;
     } catch (err) {
       toast(err.message, true);
@@ -2601,6 +2678,10 @@ function bind() {
   bindDialogBackdrop(scheduleDlg);
   $("#btnSettings").addEventListener("click", () => openSettings("general"));
   $("#btnCloseSettings").addEventListener("click", () => settingsDlg.close());
+  $("#btnProbeNtp")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    void probeNtpHost(e.currentTarget);
+  });
   $("#btnAddPreset").addEventListener("click", () => showPresetEditor(null));
   $("#btnCancelPreset").addEventListener("click", () => clearPresetEditor());
   $("#btnBackPreset")?.addEventListener("click", () => clearPresetEditor());

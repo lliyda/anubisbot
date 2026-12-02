@@ -2,6 +2,8 @@ package timesync
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,14 +17,26 @@ const (
 	minNTPInterval     = 5
 )
 
+// fallbackNTPHosts tried by background SyncNTP after the configured host fails.
+// Prefer numeric IPs so Clash/Meta fake-ip cannot hijack DNS for these probes.
+var fallbackNTPHosts = []string{
+	"ntp.aliyun.com",
+	"time.windows.com",
+	"216.239.35.0", // time.google.com
+	"162.159.200.1", // time.cloudflare.com
+}
+
 type Sync struct {
 	mu          sync.RWMutex
 	offset      time.Duration // local + offset ≈ NTP/true UTC（毫秒级）
 	rttMs       int64         // 最近一次 RPC RTT
 	updated     time.Time
+	lastErr     string
+	lastHost    string // host that produced the last successful sync
 	ntpHost     string
 	intervalSec int
 	kick        chan struct{}
+	lastLogAt   time.Time
 }
 
 func New() *Sync {
@@ -79,27 +93,108 @@ func (s *Sync) ntpConfig() (host string, intervalSec int) {
 	return host, intervalSec
 }
 
-// SyncNTP queries NTP and stores ClockOffset (millisecond-capable).
-func (s *Sync) SyncNTP() error {
-	host, _ := s.ntpConfig()
+func queryHost(host string) (offset time.Duration, rtt time.Duration, err error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return 0, 0, fmt.Errorf("empty ntp host")
+	}
 	resp, err := ntp.Query(host)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	if err := resp.Validate(); err != nil {
-		return err
+		return 0, 0, err
+	}
+	return resp.ClockOffset, resp.RTT, nil
+}
+
+func (s *Sync) applySuccess(host string, offset time.Duration) {
+	s.mu.Lock()
+	s.offset = offset
+	s.updated = time.Now()
+	s.lastErr = ""
+	s.lastHost = host
+	s.mu.Unlock()
+}
+
+func (s *Sync) applyFailure(err error) {
+	if err == nil {
+		return
 	}
 	s.mu.Lock()
-	s.offset = resp.ClockOffset
-	s.updated = time.Now()
+	s.lastErr = err.Error()
 	s.mu.Unlock()
-	return nil
+}
+
+func (s *Sync) logFail(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastLogAt.IsZero() && time.Since(s.lastLogAt) < 60*time.Second {
+		return
+	}
+	s.lastLogAt = time.Now()
+	log.Printf("ntp sync: %v", err)
+}
+
+// ProbeNTP queries a specific host only (no fallback). On success updates offset.
+func (s *Sync) ProbeNTP(host string) (offsetMs, rttMs int64, usedHost string, err error) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		host = defaultNTPHost
+	}
+	offset, rtt, err := queryHost(host)
+	if err != nil {
+		s.applyFailure(err)
+		return 0, 0, host, err
+	}
+	s.applySuccess(host, offset)
+	return offset.Milliseconds(), rtt.Milliseconds(), host, nil
+}
+
+// SyncNTP queries the configured NTP host, then fallback hosts on failure.
+func (s *Sync) SyncNTP() error {
+	primary, _ := s.ntpConfig()
+	hosts := make([]string, 0, 1+len(fallbackNTPHosts))
+	hosts = append(hosts, primary)
+	seen := map[string]bool{strings.ToLower(primary): true}
+	for _, h := range fallbackNTPHosts {
+		key := strings.ToLower(h)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		hosts = append(hosts, h)
+	}
+
+	var lastErr error
+	for _, host := range hosts {
+		offset, _, err := queryHost(host)
+		if err != nil {
+			lastErr = fmt.Errorf("%s: %w", host, err)
+			continue
+		}
+		s.applySuccess(host, offset)
+		if host != primary {
+			log.Printf("ntp sync: primary %s failed; using fallback %s", primary, host)
+		}
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("ntp sync failed")
+	}
+	s.applyFailure(lastErr)
+	return lastErr
 }
 
 // StartNTP refreshes offset on a configurable interval (default 30s, min 5s).
 func (s *Sync) StartNTP(ctx context.Context) {
 	go func() {
-		_ = s.SyncNTP()
+		if err := s.SyncNTP(); err != nil {
+			s.logFail(err)
+		}
 		for {
 			_, intervalSec := s.ntpConfig()
 			timer := time.NewTimer(time.Duration(intervalSec) * time.Second)
@@ -109,9 +204,13 @@ func (s *Sync) StartNTP(ctx context.Context) {
 				return
 			case <-s.kick:
 				timer.Stop()
-				_ = s.SyncNTP()
+				if err := s.SyncNTP(); err != nil {
+					s.logFail(err)
+				}
 			case <-timer.C:
-				_ = s.SyncNTP()
+				if err := s.SyncNTP(); err != nil {
+					s.logFail(err)
+				}
 			}
 		}
 	}()
@@ -140,6 +239,14 @@ func (s *Sync) Snapshot() (offsetMs, rttMs int64, updated time.Time) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.offset.Milliseconds(), s.rttMs, s.updated
+}
+
+// NTPStatus reports whether a successful NTP sync has occurred and last error.
+func (s *Sync) NTPStatus() (ok bool, updated time.Time, lastErr, lastHost string, offsetMs int64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ok = !s.updated.IsZero()
+	return ok, s.updated, s.lastErr, s.lastHost, s.offset.Milliseconds()
 }
 
 // NextHourCST returns next top-of-hour in Asia/Shanghai.

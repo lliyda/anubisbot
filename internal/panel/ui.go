@@ -383,8 +383,13 @@ func RunUI(store *Store, bot *BotManager) {
 		if running {
 			ver, _ := h["version"].(string)
 			mode, _ := h["mode"].(string)
-			off := h["offsetMs"]
-			text = fmt.Sprintf("● 运行中 · %v · 时钟偏移 %vms", mode, off)
+			offText := "未同步"
+			if okNtp, _ := h["ntpOk"].(bool); okNtp {
+				offText = fmt.Sprintf("%vms", h["offsetMs"])
+			} else if h["ntpOk"] == nil && h["offsetMs"] != nil {
+				offText = fmt.Sprintf("%vms", h["offsetMs"])
+			}
+			text = fmt.Sprintf("● 运行中 · %v · 时钟偏移 %s", mode, offText)
 			if v := strings.TrimSpace(ver); v != "" {
 				botVer = v
 				runLabel = v
